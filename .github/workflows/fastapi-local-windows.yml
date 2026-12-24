@@ -1,0 +1,70 @@
+name: FastAPI Local Windows CI/CD
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "w6_d2/fastapi_cicd/**"
+      - ".github/workflows/fastapi-local-windows.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fastapi-local-windows-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test-and-build:
+    name: CI 测试与构建
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: w6_d2/fastapi_cicd
+    steps:
+      - name: 拉取代码
+        uses: actions/checkout@v4
+
+      - name: 配置 Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 安装锁定依赖并校验一致性
+        run: |
+          python -m pip install --upgrade pip uv
+          uv venv .venv --python "$(which python)"
+          uv pip sync --python .venv/bin/python --require-hashes requirements-ci.lock
+          uv pip install --python .venv/bin/python --no-deps --no-build-isolation -e .
+          uv pip check --python .venv/bin/python
+
+      - name: 运行自动化测试 (pytest)
+        run: .venv/bin/python -m pytest -q
+
+      - name: 构建 Wheel 安装包
+        run: .venv/bin/python -m build --no-isolation
+
+      - name: 安装 Wheel 并执行 HTTP 冒烟检查
+        run: |
+          WHEEL=$(ls dist/*.whl)
+          uv pip install --python .venv/bin/python --reinstall --no-deps "$WHEEL"
+          .venv/bin/python scripts/smoke_test.py
+
+  deploy-windows:
+    name: CD 本机 Windows 自动部署
+    needs: test-and-build
+    if: github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, windows, wl814-windows]
+    steps:
+      - name: 拉取本次已验证提交
+        uses: actions/checkout@v4
+
+      - name: 执行本机发布、测试与服务切换
+        shell: cmd
+        env:
+          SOURCE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_SHA: ${{ github.sha }}
+          WL814_RUNTIME_ROOT: C:\Users\Windows\AppData\Local\WL814FastApiCD\service
+        run: python w6_d2/fastapi_cicd/scripts/deploy_windows.py
